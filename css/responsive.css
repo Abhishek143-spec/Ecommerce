@@ -1,0 +1,25 @@
+/* Laptop and tablet */
+@media (max-width: 1000px) {
+  .menu-btn { display: block; }
+  .nav nav { display: none; position: absolute; left: 0; right: 0; top: 100%; background: var(--bg); flex-direction: column; gap: 0; border-bottom: 1px solid var(--secondary); }
+  .nav nav.open { display: flex; }
+  .nav nav a { padding: .8rem 1.2rem; border-top: 1px solid var(--secondary); }
+  .cats { grid-template-columns: repeat(3, 1fr); }
+  .footer-grid { grid-template-columns: 1fr 1fr; }
+}
+@media (max-width: 800px) {
+  .hero-in, .promo, .detail, .split, .shop, .three { grid-template-columns: 1fr; }
+}
+/* Mobile */
+@media (max-width: 560px) {
+  .wrap, main#app { padding-left: .8rem; padding-right: .8rem; }
+  .logo { font-size: 1rem; }
+  .logo img { display: none; }
+  .nav { gap: .2rem; }
+  .icon { padding: .4rem .35rem; }
+  .grid { grid-template-columns: 1fr 1fr; gap: .8rem; }
+  .cats { grid-template-columns: 1fr 1fr; }
+  .line { grid-template-columns: 70px 1fr; }
+  .line > strong { grid-column: 2; }
+  .actions .btn { flex: 1 1 100%; }
+}

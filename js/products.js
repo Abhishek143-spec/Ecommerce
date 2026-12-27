@@ -2,9 +2,18 @@
 const Pages = {};
 const ROOT = document.body.dataset.root || '';
 
+const PROD_API_BASE = 'https://maa-beti.onrender.com/api';
+const isLocalOrigin = () =>
+  location.hostname === 'localhost' || location.hostname === '127.0.0.1';
+
 const getApiBase = () => {
-  const host = location.hostname === '127.0.0.1' ? '127.0.0.1' : 'localhost';
-  return window.MB_API_BASE || `http://${host}:5000/api`;
+  if (window.MB_API_BASE) {
+    return String(window.MB_API_BASE).replace(/\/+$/, '');
+  }
+  if (isLocalOrigin()) {
+    return `http://${location.hostname}:5000/api`;
+  }
+  return PROD_API_BASE;
 };
 
 const apiFetch = async (path, options = {}) => {
@@ -14,9 +23,10 @@ const apiFetch = async (path, options = {}) => {
     headers['Content-Type'] = 'application/json';
   }
 
+  const apiBase = getApiBase();
   let res;
   try {
-    res = await fetch(`${getApiBase()}${path}`, {
+    res = await fetch(`${apiBase}${path}`, {
       ...options,
       headers,
       credentials: 'include',
@@ -25,7 +35,11 @@ const apiFetch = async (path, options = {}) => {
     if (location.protocol === 'file:') {
       throw new Error('Please open this site with VS Code Live Server (http://127.0.0.1:5500), not as a local file.');
     }
-    throw new Error('Unable to reach the backend server. Please make sure it is running on port 5000.');
+    throw new Error(
+      isLocalOrigin()
+        ? `Unable to reach the backend server at ${apiBase}. Please make sure it is running on port 5000.`
+        : `Unable to reach the server at ${apiBase}. Please try again shortly.`
+    );
   }
 
   let data = {};

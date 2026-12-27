@@ -1,6 +1,16 @@
 /* Authentication via Express backend API (HttpOnly JWT cookie + Fetch API). */
-const API_HOST = location.hostname === '127.0.0.1' ? '127.0.0.1' : 'localhost';
-const API_BASE = window.MB_API_BASE || `http://${API_HOST}:5000/api`;
+const getAuthApiBase = () => {
+  if (typeof getApiBase === 'function') {
+    return getApiBase();
+  }
+  if (window.MB_API_BASE) {
+    return String(window.MB_API_BASE).replace(/\/+$/, '');
+  }
+  if (location.hostname === 'localhost' || location.hostname === '127.0.0.1') {
+    return `http://${location.hostname}:5000/api`;
+  }
+  return 'https://maa-beti.onrender.com/api';
+};
 
 async function apiRequest(path, options = {}) {
   const headers = { ...(options.headers || {}) };
@@ -8,9 +18,10 @@ async function apiRequest(path, options = {}) {
     headers['Content-Type'] = 'application/json';
   }
 
+  const apiBase = getAuthApiBase();
   let res;
   try {
-    res = await fetch(`${API_BASE}${path}`, {
+    res = await fetch(`${apiBase}${path}`, {
       ...options,
       headers,
       credentials: 'include',
@@ -22,7 +33,7 @@ async function apiRequest(path, options = {}) {
       );
     }
     throw new Error(
-      `Unable to reach the server at ${API_BASE}. Make sure the backend is running and ${location.origin} is allowed in CORS_ORIGIN.`
+      `Unable to reach the server at ${apiBase}. Make sure the backend is running and ${location.origin} is allowed in CORS_ORIGIN.`
     );
   }
 

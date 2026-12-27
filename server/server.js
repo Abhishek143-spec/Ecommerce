@@ -139,9 +139,10 @@ const startServer = async () => {
     );
   }
 
-  server = app.listen(env.port, () => {
+  const host = '0.0.0.0';
+  server = app.listen(env.port, host, () => {
     console.log(
-      `[SERVER] MAA BETI backend listening on http://localhost:${env.port} (${env.nodeEnv})`
+      `[SERVER] MAA BETI backend listening on http://${host}:${env.port} (${env.nodeEnv})`
     );
     console.log(`[SERVER] Allowed CORS origins: ${env.corsOrigins.join(', ')}`);
   });

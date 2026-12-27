@@ -46,7 +46,7 @@ const verifyAccessToken = (token) => {
 
 const getCookieOptions = () => ({
   httpOnly: true,
-  sameSite: 'lax',
+  sameSite: env.isProduction ? 'none' : 'lax',
   secure: env.isProduction,
   path: '/',
   maxAge: parseDurationMs(env.jwtExpiresIn),
@@ -54,7 +54,7 @@ const getCookieOptions = () => ({
 
 const getClearCookieOptions = () => ({
   httpOnly: true,
-  sameSite: 'lax',
+  sameSite: env.isProduction ? 'none' : 'lax',
   secure: env.isProduction,
   path: '/',
 });

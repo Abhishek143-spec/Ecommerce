@@ -1,6 +1,49 @@
-/* Data layer. All persistence goes through DB, so it can later be swapped for API calls. */
+/* Data layer + API helpers for MAA BETI. */
 const Pages = {};
 const ROOT = document.body.dataset.root || '';
+
+const getApiBase = () => {
+  const host = location.hostname === '127.0.0.1' ? '127.0.0.1' : 'localhost';
+  return window.MB_API_BASE || `http://${host}:5000/api`;
+};
+
+const apiFetch = async (path, options = {}) => {
+  const isFormData = options.body instanceof FormData;
+  const headers = { ...(options.headers || {}) };
+  if (options.body && !isFormData && !headers['Content-Type']) {
+    headers['Content-Type'] = 'application/json';
+  }
+
+  let res;
+  try {
+    res = await fetch(`${getApiBase()}${path}`, {
+      ...options,
+      headers,
+      credentials: 'include',
+    });
+  } catch {
+    if (location.protocol === 'file:') {
+      throw new Error('Please open this site with VS Code Live Server (http://127.0.0.1:5500), not as a local file.');
+    }
+    throw new Error('Unable to reach the backend server. Please make sure it is running on port 5000.');
+  }
+
+  let data = {};
+  try {
+    data = await res.json();
+  } catch {
+    data = {};
+  }
+
+  if (!res.ok) {
+    const err = new Error(data.message || `Request failed (${res.status}).`);
+    err.status = res.status;
+    err.data = data;
+    throw err;
+  }
+
+  return data;
+};
 
 const DB = {
   get(key, fallback) {
@@ -16,6 +59,88 @@ const DB = {
 const DEFAULT_CATEGORIES = ['Ethnic Wear', 'Western Wear', 'Kurtis', 'Dresses', 'Co-ord Sets', 'Festive Wear'];
 const SIZES = ['XS', 'S', 'M', 'L', 'XL', 'XXL'];
 const COLORS = ['Rose', 'Maroon', 'Teal', 'Indigo', 'Mustard', 'Green', 'Beige', 'Black', 'Plum', 'Rust', 'Ivory', 'Blue'];
+
+/* Normalize a MongoDB Product document (or legacy local item) for frontend pages */
+const normalizeProduct = (raw) => {
+  if (!raw) return null;
+  const id = String(raw._id || raw.id || '');
+  const categoryName =
+    raw.category && typeof raw.category === 'object' ? raw.category.name : String(raw.category || '');
+  const categoryId =
+    raw.category && typeof raw.category === 'object' ? String(raw.category._id || '') : String(raw.categoryId || '');
+
+  const rawImages = Array.isArray(raw.images)
+    ? raw.images.map((im) =>
+        typeof im === 'string'
+          ? { url: im, publicId: '' }
+          : { url: String(im?.url || ''), publicId: String(im?.publicId || '') }
+      ).filter((im) => im.url)
+    : [];
+
+  const imageUrls = rawImages.map((im) => im.url);
+  if (!imageUrls.length && raw.image) {
+    imageUrls.push(raw.image);
+    rawImages.push({ url: raw.image, publicId: '' });
+  }
+
+  const stockMatrix = Array.isArray(raw.stock)
+    ? raw.stock.map((entry) => ({
+        size: entry.size,
+        color: entry.color,
+        quantity: Number(entry.quantity) || 0,
+      }))
+    : [];
+
+  // Aggregate size -> total qty map for backward compatibility with cart/wishlist helpers
+  const sizeStock = {};
+  if (stockMatrix.length) {
+    stockMatrix.forEach((entry) => {
+      sizeStock[entry.size] = (sizeStock[entry.size] || 0) + entry.quantity;
+    });
+  } else if (raw.stock && typeof raw.stock === 'object' && !Array.isArray(raw.stock)) {
+    Object.assign(sizeStock, raw.stock);
+  }
+
+  const totalStock =
+    typeof raw.totalStock === 'number'
+      ? raw.totalStock
+      : Object.values(sizeStock).reduce((sum, n) => sum + (Number(n) || 0), 0);
+
+  const price = Number(raw.price) || 0;
+  const discountPrice =
+    raw.discountPrice !== null && raw.discountPrice !== undefined && raw.discountPrice !== ''
+      ? Number(raw.discountPrice)
+      : price;
+
+  const sizes = Array.isArray(raw.sizes) && raw.sizes.length ? raw.sizes : Object.keys(sizeStock);
+  const colors = Array.isArray(raw.colors) ? raw.colors : [];
+
+  return {
+    id,
+    _id: id,
+    name: raw.name || '',
+    description: raw.description || '',
+    category: categoryName,
+    categoryId,
+    price,
+    discountPrice,
+    rawDiscountPrice: raw.discountPrice ?? null,
+    rating: Number(raw.rating) || 0,
+    numReviews: Number(raw.numReviews) || 0,
+    popularity: Number(raw.popularity) || 0,
+    featured: Boolean(raw.featured),
+    isActive: raw.isActive !== undefined ? Boolean(raw.isActive) : true,
+    sizes,
+    colors,
+    stock: sizeStock,
+    stockMatrix,
+    totalStock,
+    image: imageUrls[0] || 'images/products/p01-1.svg',
+    images: imageUrls.length ? imageUrls : ['images/products/p01-1.svg'],
+    rawImages,
+    createdAt: raw.createdAt || 0,
+  };
+};
 
 /* name | category | price | sale price | main colour | other colour | rating | popularity | description */
 const SEED = [
@@ -56,6 +181,240 @@ const SEED = [
   };
 });
 
+const CategoryAPI = {
+  async list({ includeInactive = false } = {}) {
+    const qs = includeInactive ? '?includeInactive=true' : '';
+    const data = await apiFetch(`/categories${qs}`);
+    return data.categories || [];
+  },
+  async create(payload) {
+    const body = payload instanceof FormData ? payload : JSON.stringify(payload);
+    const data = await apiFetch('/categories', { method: 'POST', body });
+    return data.category;
+  },
+  async update(id, payload) {
+    const body = payload instanceof FormData ? payload : JSON.stringify(payload);
+    const data = await apiFetch(`/categories/${encodeURIComponent(id)}`, { method: 'PATCH', body });
+    return data.category;
+  },
+  async remove(id) {
+    return apiFetch(`/categories/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  },
+};
+
+const ProductAPI = {
+  async list(params = {}) {
+    const search = new URLSearchParams();
+    Object.entries(params).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && v !== '') {
+        search.set(k, String(v));
+      }
+    });
+    const qs = search.toString() ? `?${search.toString()}` : '';
+    const data = await apiFetch(`/products${qs}`);
+    return {
+      ...data,
+      products: (data.products || []).map(normalizeProduct),
+    };
+  },
+  async featured(limit = 4) {
+    const data = await apiFetch(`/products/featured?limit=${encodeURIComponent(limit)}`);
+    return (data.products || []).map(normalizeProduct);
+  },
+  async newArrivals(limit = 4) {
+    const data = await apiFetch(`/products/new-arrivals?limit=${encodeURIComponent(limit)}`);
+    return (data.products || []).map(normalizeProduct);
+  },
+  async byId(id) {
+    const data = await apiFetch(`/products/${encodeURIComponent(id)}`);
+    return normalizeProduct(data.product);
+  },
+  async create(formDataOrJson) {
+    const body = formDataOrJson instanceof FormData ? formDataOrJson : JSON.stringify(formDataOrJson);
+    const data = await apiFetch('/products', { method: 'POST', body });
+    return normalizeProduct(data.product);
+  },
+  async update(id, formDataOrJson) {
+    const body = formDataOrJson instanceof FormData ? formDataOrJson : JSON.stringify(formDataOrJson);
+    const data = await apiFetch(`/products/${encodeURIComponent(id)}`, { method: 'PATCH', body });
+    return normalizeProduct(data.product);
+  },
+  async updateStock(id, payload) {
+    const data = await apiFetch(`/products/${encodeURIComponent(id)}/stock`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+    return normalizeProduct(data.product);
+  },
+  async updateStatus(id, payload) {
+    const data = await apiFetch(`/products/${encodeURIComponent(id)}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+    return normalizeProduct(data.product);
+  },
+  async remove(id) {
+    return apiFetch(`/products/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  },
+};
+
+const CouponAPI = {
+  async validate(code) {
+    return apiFetch('/coupons/validate', {
+      method: 'POST',
+      body: JSON.stringify({ code }),
+    });
+  },
+  async list(params = {}) {
+    const search = new URLSearchParams();
+    Object.entries(params).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && v !== '') search.set(k, String(v));
+    });
+    const qs = search.toString() ? `?${search.toString()}` : '';
+    const data = await apiFetch(`/coupons${qs}`);
+    return data.coupons || [];
+  },
+  async create(payload) {
+    const data = await apiFetch('/coupons', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    return data.coupon;
+  },
+  async update(id, payload) {
+    const data = await apiFetch(`/coupons/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+    return data.coupon;
+  },
+  async updateStatus(id, isActive) {
+    const data = await apiFetch(`/coupons/${encodeURIComponent(id)}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ isActive }),
+    });
+    return data.coupon;
+  },
+  async remove(id) {
+    return apiFetch(`/coupons/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  },
+};
+
+const OrderAPI = {
+  async create(payload, idempotencyKey) {
+    const headers = {};
+    if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey;
+    return apiFetch('/orders', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ ...payload, idempotencyKey }),
+    });
+  },
+  async myOrders(params = {}) {
+    const search = new URLSearchParams();
+    Object.entries(params).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && v !== '') search.set(k, String(v));
+    });
+    const qs = search.toString() ? `?${search.toString()}` : '';
+    return apiFetch(`/orders/my-orders${qs}`);
+  },
+  async byId(id) {
+    const data = await apiFetch(`/orders/${encodeURIComponent(id)}`);
+    return data.order;
+  },
+  async cancel(id, reason = '') {
+    return apiFetch(`/orders/${encodeURIComponent(id)}/cancel`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    });
+  },
+  async adminList(params = {}) {
+    const search = new URLSearchParams();
+    Object.entries(params).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && v !== '') search.set(k, String(v));
+    });
+    const qs = search.toString() ? `?${search.toString()}` : '';
+    return apiFetch(`/orders${qs}`);
+  },
+  async updateStatus(id, payload) {
+    return apiFetch(`/orders/${encodeURIComponent(id)}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  },
+  async stats() {
+    return apiFetch('/orders/stats');
+  },
+};
+
+const ReviewAPI = {
+  async forProduct(productId, params = {}) {
+    const search = new URLSearchParams();
+    Object.entries(params).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && v !== '') search.set(k, String(v));
+    });
+    const qs = search.toString() ? `?${search.toString()}` : '';
+    return apiFetch(`/reviews/product/${encodeURIComponent(productId)}${qs}`);
+  },
+  async create(payload) {
+    return apiFetch('/reviews', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  async update(id, payload) {
+    return apiFetch(`/reviews/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  },
+  async remove(id) {
+    return apiFetch(`/reviews/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  },
+  async adminList(params = {}) {
+    const search = new URLSearchParams();
+    Object.entries(params).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && v !== '') search.set(k, String(v));
+    });
+    const qs = search.toString() ? `?${search.toString()}` : '';
+    return apiFetch(`/reviews${qs}`);
+  },
+  async moderate(id, { isApproved, moderationNote = '' }) {
+    return apiFetch(`/reviews/${encodeURIComponent(id)}/moderate`, {
+      method: 'PATCH',
+      body: JSON.stringify({ isApproved, moderationNote }),
+    });
+  },
+};
+
+const AdminCustomerAPI = {
+  async list(params = {}) {
+    const search = new URLSearchParams();
+    Object.entries(params).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && v !== '') search.set(k, String(v));
+    });
+    const qs = search.toString() ? `?${search.toString()}` : '';
+    return apiFetch(`/admin/customers${qs}`);
+  },
+  async byId(id) {
+    return apiFetch(`/admin/customers/${encodeURIComponent(id)}`);
+  },
+  async orders(id, params = {}) {
+    const search = new URLSearchParams();
+    Object.entries(params).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && v !== '') search.set(k, String(v));
+    });
+    const qs = search.toString() ? `?${search.toString()}` : '';
+    return apiFetch(`/admin/customers/${encodeURIComponent(id)}/orders${qs}`);
+  },
+  async updateStatus(id, isActive) {
+    return apiFetch(`/admin/customers/${encodeURIComponent(id)}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ isActive }),
+    });
+  },
+};
+
 const Products = {
   all: () => DB.get('products', SEED),
   byId: id => Products.all().find(p => p.id === id),
@@ -67,17 +426,50 @@ const Products = {
     return Products.save(list);
   },
   remove(id) { Products.save(Products.all().filter(p => p.id !== id)); },
-  totalStock: p => Object.values(p.stock).reduce((a, b) => a + b, 0),
+  totalStock: p => {
+    if (typeof p.totalStock === 'number') return p.totalStock;
+    if (Array.isArray(p.stockMatrix) && p.stockMatrix.length) {
+      return p.stockMatrix.reduce((a, e) => a + (Number(e.quantity) || 0), 0);
+    }
+    if (Array.isArray(p.stock)) {
+      return p.stock.reduce((a, e) => a + (Number(e.quantity) || 0), 0);
+    }
+    return Object.values(p.stock || {}).reduce((a, b) => a + (Number(b) || 0), 0);
+  },
+  variantStock: (p, size, color) => {
+    if (Array.isArray(p.stockMatrix) && p.stockMatrix.length) {
+      const hit = p.stockMatrix.find(
+        e => e.size === size && String(e.color).toLowerCase() === String(color).toLowerCase()
+      );
+      return hit ? hit.quantity : 0;
+    }
+    return p.stock?.[size] || 0;
+  },
   categories: () => DB.get('categories', DEFAULT_CATEGORIES),
   saveCategories: c => DB.set('categories', c),
   adjustStock(items, sign) {
     const list = Products.all();
     items.forEach(it => {
       const p = list.find(x => x.id === it.id);
-      if (p && it.size in p.stock) p.stock[it.size] = Math.max(0, p.stock[it.size] + sign * it.qty);
+      if (p && p.stock && it.size in p.stock) {
+        p.stock[it.size] = Math.max(0, p.stock[it.size] + sign * it.qty);
+      }
     });
     Products.save(list);
-  }
+  },
+  async syncFromApi({ includeInactive = false } = {}) {
+    const [prodRes, cats] = await Promise.all([
+      ProductAPI.list({ limit: 100, includeInactive: includeInactive ? 'true' : '' }),
+      CategoryAPI.list({ includeInactive }),
+    ]);
+    if (Array.isArray(prodRes.products)) {
+      Products.save(prodRes.products);
+    }
+    if (Array.isArray(cats) && cats.length) {
+      Products.saveCategories(cats.map(c => c.name));
+    }
+    return { products: prodRes.products, categories: cats };
+  },
 };
 
 const isoDate = offsetDays => {
@@ -144,7 +536,13 @@ const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const money = n => '₹' + Number(n).toLocaleString('en-IN');
-const src = path => esc(path.startsWith('data:') || path.startsWith('http') ? path : ROOT + path);
+const src = path => {
+  const s = String(path || '').trim();
+  if (!s) return '';
+  if (/^https?:\/\//i.test(s)) return esc(s);
+  if (/^[a-z]+:/i.test(s) || s.startsWith('//') || s.includes('..')) return '';
+  return esc(ROOT + s);
+};
 const param = k => new URLSearchParams(location.search).get(k);
 
 function toast(message) {

@@ -1,0 +1,38 @@
+{
+  "name": "maa-beti-server",
+  "version": "1.0.0",
+  "description": "Backend API for MAA BETI women's clothing e-commerce website",
+  "main": "server.js",
+  "type": "commonjs",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "nodemon server.js",
+    "init-admin": "node scripts/initAdmin.js",
+    "seed-products": "node scripts/seedProducts.js",
+    "seed-coupons": "node scripts/seedCoupons.js"
+  },
+  "keywords": [
+    "maa-beti",
+    "express",
+    "mongodb",
+    "mongoose",
+    "ecommerce"
+  ],
+  "license": "ISC",
+  "dependencies": {
+    "bcryptjs": "^3.0.3",
+    "cloudinary": "^2.12.1",
+    "cookie-parser": "^1.4.7",
+    "cors": "^2.8.6",
+    "dotenv": "^18.0.10",
+    "express": "^5.3.0",
+    "helmet": "^9.0.0",
+    "jsonwebtoken": "^9.0.3",
+    "mongoose": "^9.13.6",
+    "multer": "^2.5.0",
+    "nodemailer": "^11.4.1"
+  },
+  "devDependencies": {
+    "nodemon": "^3.1.14"
+  }
+}
